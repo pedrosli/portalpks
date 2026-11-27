@@ -830,6 +830,16 @@ a.btn { text-decoration: none; }
 .need-box--ok { background: var(--ok-bg); color: var(--ok); }
 .need-box--bad { background: var(--bad-bg); color: var(--bad); }
 
+/* ---------- Lançar rápido ---------- */
+.frow { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 10px 0; border-top: 1px dashed var(--line); }
+.frow:first-child { border-top: 0; }
+.frow__name { font: 700 1.08rem/1.15 var(--f-display); min-width: 0; overflow-wrap: anywhere; }
+.frow__out { grid-column: 2 / 4; font-size: .85rem; font-weight: 700; color: var(--st, var(--ink-soft)); }
+.frow__out:empty { display: none; }
+.frow .grade { width: 4.8rem; font-size: 1.3rem; }
+.fhead { display: grid; gap: 10px; }
+.fhead p { color: var(--ink-soft); }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
@@ -873,6 +883,7 @@ a.btn { text-decoration: none; }
   <aside class="postit" id="sampleNote" hidden>
     <p class="postit__hey">Bora começar?</p>
     <p>Toque numa matéria e coloque suas notas de At1, At2 e APA. O que ainda não aconteceu, deixe em branco: o site mostra quanto você precisa tirar.</p>
+    <p>Com pressa? <b>⚡ Lançar notas rápido</b>, ali embaixo, pede só a média de cada matéria numa etapa — tudo numa tela.</p>
   </aside>
 
 
@@ -883,6 +894,7 @@ a.btn { text-decoration: none; }
   <section class="how" id="how" aria-labelledby="how-t"></section>
 
   <section class="tools" aria-label="Ferramentas">
+    <button class="btn btn--primary" type="button" data-do="fast">⚡ Lançar notas rápido</button>
     <button class="btn" type="button" data-do="copy">Copiar meu boletim</button>
     <button class="btn btn--ghost" type="button" data-do="askReset">Apagar todas as notas</button>
     <div class="confirm" id="resetConfirm" hidden>
@@ -986,6 +998,7 @@ a.btn { text-decoration: none; }
 <dialog class="sheet" id="subjectDlg" aria-labelledby="d-name"></dialog>
 <dialog class="sheet sheet--sm" id="rulesDlg" aria-labelledby="r-title"></dialog>
 <dialog class="sheet sheet--sm" id="addDlg" aria-labelledby="a-title"></dialog>
+<dialog class="sheet" id="fastDlg" aria-labelledby="f-title"></dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -1666,11 +1679,19 @@ a.btn { text-decoration: none; }
 
   function boletimText() {
     const lines = ['📒 Meu boletim (Quanto falta? · Mackenzie)', 'Média ' + fmt(S.rules.pass) + ' pra passar · etapas com peso 2, 2 e 3', ''];
+    const vazias = [];
     S.subjects.forEach(function (sub) {
       const a = analyze(sub);
+      const name = sub.name.trim() || 'Sem nome';
+      // matéria sem nenhuma nota não ganha linha própria: vira uma lista no fim
+      if (a.st === 'vazio') { vazias.push(name); return; }
       const ets = a.ets.map((e) => ord(e.i) + ' ' + etapaVal(e) + (e.recV != null ? ' (rec)' : '')).join(' | ');
-      lines.push(sub.emoji + ' ' + (sub.name.trim() || 'Sem nome') + ' (' + ets + '): ' + shortLine(a) + ' ' + statusOf(a).face);
+      lines.push(sub.emoji + ' ' + name + ' (' + ets + '): ' + shortLine(a) + ' ' + statusOf(a).face);
     });
+    if (vazias.length) {
+      if (lines.length > 3) lines.push('');
+      lines.push('✏️ Ainda sem notas: ' + vazias.join(', '));
+    }
     return lines.join('\n');
   }
   function copyBoletim() {
@@ -1692,7 +1713,8 @@ a.btn { text-decoration: none; }
 
   function confetti() {
     if (reduceMotion()) return;
-    const host = $('#subjectDlg').open ? $('#subjectDlg') : document.body;
+    const open = ['#subjectDlg', '#fastDlg'].map($).find((d) => d.open);
+    const host = open || document.body;
     const cv = document.createElement('canvas');
     cv.className = 'confetti';
     host.appendChild(cv);
@@ -1724,6 +1746,80 @@ a.btn { text-decoration: none; }
       if (t < 1900) requestAnimationFrame(tick); else cv.remove();
     })(t0);
   }
+
+  /* ---------- lançar rápido: a média de uma etapa em todas as matérias, numa tela ---------- */
+  let fastI = 0;
+  function fastRowOut(sub) {
+    const a = analyze(sub);
+    const e = a.ets[fastI];
+    const s = statusOf(a);
+    if (e.errs.v) return { tone: 'bad', html: '<span class="err-inline">' + esc(e.errs.v) + '</span>' };
+    if (!e.known && e.calcPartial != null) return { tone: 'none', html: 'parcial pelas atividades: ' + fmt(e.calcPartial, 1) };
+    if (a.st === 'vazio') return { tone: 'none', html: '' };
+    return { tone: s.tone, html: s.face + ' ' + shortLine(a) };
+  }
+  function updateFastRow(sub) {
+    const out = document.getElementById('fo-' + sub.id);
+    if (!out) return;
+    const r = fastRowOut(sub);
+    out.className = 'frow__out t-' + r.tone;
+    out.innerHTML = r.html;
+    setInvalid(document.getElementById('fv-' + sub.id), /err-inline/.test(r.html));
+  }
+  function renderFast(focusFirst) {
+    const rows = S.subjects.map(function (sub) {
+      const e = analyze(sub).ets[fastI];
+      const ph = e.calcKnown ? fmt(e.calcValue) : e.calcPartial != null ? fmt(e.calcPartial, 1) : '—';
+      return '<div class="frow" style="--c: var(--s' + sub.color + ')">'
+        + '<span class="card__emoji" aria-hidden="true">' + esc(sub.emoji) + '</span>'
+        + '<label class="frow__name" for="fv-' + sub.id + '">' + (esc(sub.name.trim()) || 'Sem nome') + '</label>'
+        + '<input class="grade" id="fv-' + sub.id + '" data-fast="' + sub.id + '" inputmode="decimal" autocomplete="off" placeholder="' + ph + '" value="' + esc(sub.etapas[fastI].v) + '" aria-label="Média da ' + ord(fastI) + ' etapa de ' + esc(sub.name) + '">'
+        + '<p class="frow__out" id="fo-' + sub.id + '"></p></div>';
+    }).join('');
+    $('#fastDlg').innerHTML = '<header class="sheet__head"><h2 id="f-title">⚡ Lançar notas rápido</h2><button type="button" class="x" data-do="close" aria-label="Fechar">×</button></header>'
+      + '<div class="sheet__main"><div class="fhead">'
+      + '<p>A média de cada matéria numa etapa, tudo de uma vez. Pra lançar At1, At2 e APA separadas, abre a matéria no Boletim.</p>'
+      + '<div class="scheme" role="radiogroup" aria-label="Etapa"><span class="scheme__lbl">Etapa</span>'
+      + [0, 1, 2].map((i) => '<label class="scheme__o"><input type="radio" name="f-etapa" value="' + i + '"' + (i === fastI ? ' checked' : '') + '><span>' + ord(i) + ' · peso ' + ETAPA_W[i] + '</span></label>').join('')
+      + '</div></div><section class="block">' + rows + '</section></div>'
+      + '<footer class="sheet__foot"><button type="button" class="btn btn--primary" data-do="close">Pronto</button></footer>';
+    S.subjects.forEach(updateFastRow);
+    if (focusFirst) { const el = $('[data-fast]', $('#fastDlg')); if (el) el.focus(); }
+  }
+  function openFast() {
+    // começa na primeira etapa que ainda tem matéria sem média
+    const miss = [0, 1, 2].find((i) => S.subjects.some((sub) => !analyze(sub).ets[i].known));
+    fastI = miss == null ? 0 : miss;
+    renderFast(true);
+    $('#fastDlg').showModal();
+    $('#fastDlg').scrollTop = 0;
+  }
+  $('#fastDlg').addEventListener('input', function (ev) {
+    const id = ev.target.dataset.fast;
+    if (!id) return;
+    const sub = getSub(id);
+    if (!sub) return;
+    sub.etapas[fastI].v = ev.target.value;
+    userEdited = true;
+    save();
+    updateFastRow(sub);
+    renderMain();
+  });
+  $('#fastDlg').addEventListener('change', function (ev) {
+    if (ev.target.name !== 'f-etapa') return;
+    fastI = +ev.target.value;
+    renderFast();
+    const r = $('[name="f-etapa"][value="' + fastI + '"]', $('#fastDlg'));
+    if (r) r.focus();
+  });
+  // Enter desce pro próximo campo, como numa planilha
+  $('#fastDlg').addEventListener('keydown', function (ev) {
+    if (ev.key !== 'Enter' || !ev.target.dataset.fast) return;
+    ev.preventDefault();
+    const all = $$('[data-fast]', $('#fastDlg'));
+    const next = all[all.indexOf(ev.target) + 1];
+    if (next) { next.focus(); next.select(); }
+  });
 
   /* ---------- eventos ---------- */
   document.addEventListener('click', function (ev) {
@@ -1763,6 +1859,7 @@ a.btn { text-decoration: none; }
         break;
       }
       case 'add': openAdd(); break;
+      case 'fast': openFast(); break;
       case 'close': { const d = t.closest('dialog'); if (d) d.close(); break; }
       case 'copy': copyBoletim(); break;
       case 'copyPrompt': copyPrompt(); break;
@@ -1836,7 +1933,7 @@ a.btn { text-decoration: none; }
     if (ev.target.id === 'addForm') { ev.preventDefault(); addSubject($('#add-name').value, '📘'); }
   });
 
-  ['#subjectDlg', '#rulesDlg', '#addDlg'].forEach(function (id) {
+  ['#subjectDlg', '#rulesDlg', '#addDlg', '#fastDlg'].forEach(function (id) {
     const d = $(id);
     d.addEventListener('click', function (ev) { if (ev.target === d) d.close(); });
   });
